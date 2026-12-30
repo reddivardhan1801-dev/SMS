@@ -93,7 +93,7 @@ let settings = {};
 
 let html5QrCode = null;
 let scannedCard = "";
-let currentQrCustomer = null;
+let currentCard = null;
 
 
 /* =====================================================
@@ -516,7 +516,7 @@ function getCustomerPageURL(customer) {
 
 function showCustomerQR(customer) {
 
-    currentQrCustomer = customer;
+    currentCard = null;
 
     const qrContainer = getElement("customer-qr-code");
 
@@ -544,7 +544,9 @@ function showCustomerQR(customer) {
     }
 
 
-    new QRCode(qrContainer, {
+    // The pinned QRCode.js encoder exposes its module matrix on _oQRCode.
+    // Render it ourselves to avoid fractional module edges and lost margins.
+    const encoder = new QRCode(document.createElement("div"), {
 
         text: customerURL,
 
@@ -556,58 +558,94 @@ function showCustomerQR(customer) {
 
         colorLight: "#ffffff",
 
-        correctLevel: QRCode.CorrectLevel.H
+        correctLevel: QRCode.CorrectLevel.M
 
     });
 
 
+    const matrix = encoder._oQRCode;
+    if (!matrix?.getModuleCount || !matrix.isDark) {
+        showToast("Unable to render this card. Please reload.", "error");
+        return;
+    }
+    const count = matrix.getModuleCount();
+    const unit = 3 * Math.floor(1000 / (3 * (count + 10)));
+    const qr = document.createElement("canvas");
+    qr.width = qr.height = (count + 10) * unit;
+    const ctx = qr.getContext("2d");
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(0, 0, qr.width, qr.height);
+    ctx.fillStyle = "#000";
+    for (let row = 0; row < count; row++) {
+        for (let col = 0; col < count; col++) {
+            if (matrix.isDark(row, col)) {
+                ctx.fillRect((col + 5) * unit, (row + 5) * unit, unit, unit);
+            }
+        }
+    }
+    qr.style.width = "100%";
+    qrContainer.style.padding = "0";
+    qrContainer.style.gridTemplateColumns = "minmax(0, 1fr)";
+    qrContainer.appendChild(qr);
+    currentCard = {qr, name: customer.name, id: customer.membershipId, shop: settings.shopName};
     openModal("qr-modal");
 
 }
 
 
-function initializeQRDownload() {
+function renderMembershipCard({qr, name, id, shop}) {
+    const canvas = document.createElement("canvas");
+    canvas.width = 1080;
+    canvas.height = 1440;
+    const ctx = canvas.getContext("2d");
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
 
-    const button = getElement("download-qr-btn");
+    // Fit long names without dropping any characters.
+    function line(value, y, size, weight, color) {
+        ctx.fillStyle = color;
+        ctx.font = weight + " " + size + "px 'Segoe UI', Arial, sans-serif";
+        ctx.fillText(String(value), 540, y, 976);
+    }
 
-    if (!button) return;
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    const header = ctx.createLinearGradient(0, 0, 1080, 185);
+    header.addColorStop(0, "#372897");
+    header.addColorStop(1, "#6957e8");
+    ctx.fillStyle = header;
+    ctx.fillRect(0, 0, 1080, 186);
+    line(shop, 71, 66, 700, "#fff");
+    line("M E M B E R S H I P   C A R D", 143, 24, 600, "#eeeaff");
 
-    button.addEventListener("click", () => {
-
-        const qrCanvas = document.querySelector(
-            "#customer-qr-code canvas"
-        );
-
-        const qrImage = document.querySelector(
-            "#customer-qr-code img"
-        );
-
-        const imageURL = qrCanvas
-            ? qrCanvas.toDataURL("image/png")
-            : qrImage?.src;
-
-        if (!imageURL) {
-
-            showToast("QR code is not ready.", "error");
-
-            return;
-
-        }
-
-
-        const link = document.createElement("a");
-
-        link.href = imageURL;
-
-        link.download =
-            `${currentQrCustomer?.membershipId || "SMS"}-QR.png`;
-
-        link.click();
-
-    });
-
+    // Keep the QR at its native pixel size, including five white modules per side.
+    ctx.drawImage(qr, Math.round((1080 - qr.width) / 6) * 3, Math.round((1372 - qr.height) / 6) * 3);
+    ctx.fillStyle = "#f3f1ff";
+    ctx.fillRect(0, 1186, 1080, 254);
+    line(name, 1263, 60, 700, "#20243a");
+    line("Member ID   " + id, 1353, 39, 600, "#5141b8");
+    return canvas;
 }
 
+function initializeQRDownload() {
+    const button = getElement("download-qr-btn");
+    if (!button) return;
+    button.replaceChildren(Object.assign(document.createElement("i"), {
+        className: "fa-solid fa-download"
+    }), " Download membership card");
+    button.addEventListener("click", () => {
+        const card = currentCard;
+        if (!card) return showToast("Open the current card first.", "error");
+        renderMembershipCard(card).toBlob(blob => {
+            if (!blob) return showToast("Unable to save the card.", "error");
+            const link = document.createElement("a");
+            link.href = URL.createObjectURL(blob);
+            link.download = String(card.id).replace(/[^a-z0-9_-]/gi, "_") + "-Card.png";
+            link.click();
+            setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+        }, "image/png");
+    });
+}
 
 /* =====================================================
    10. CUSTOMER TABLE
@@ -1632,3 +1670,4 @@ document.addEventListener(
     "DOMContentLoaded",
     initializeApp
 );
+
