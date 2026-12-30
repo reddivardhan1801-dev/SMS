@@ -20,7 +20,7 @@ const DEFAULT_SETTINGS = {
 
 const SMS_ADMIN_PIN_KEY = "sms_admin_pin_session";
 try { sessionStorage.removeItem(SMS_ADMIN_PIN_KEY); localStorage.removeItem(SMS_ADMIN_PIN_KEY); } catch {}
-let smsAdminPin = "";
+let shopSession = "";
 let smsBackendReady = false;
 
 async function smsApiPost(action, payload = {}) {
@@ -28,26 +28,48 @@ async function smsApiPost(action, payload = {}) {
     const response = await fetch(SMS_API_URL, {
         method: "POST", cache: "no-store", credentials: "omit", referrerPolicy: "no-referrer",
         headers: { "Content-Type": "text/plain;charset=utf-8" },
-        body: JSON.stringify({ action, adminPin: smsAdminPin, ...payload })
+        keepalive: action === "logout",
+        body: JSON.stringify(action === "login" ? { action, adminPin: payload.adminPin, browserId: payload.browserId } : { ...payload, action, session: shopSession })
     });
     if (!response.ok) throw new Error(`Backend request failed (${response.status}).`);
     const data = await response.json();
     if (!data.ok) throw new Error(data.error || "Backend request failed.");
+    if (action !== "logout") lastServerContact = Date.now();
     return data;
 }
 
-let lockTimer;
+let lockTimer, lastServerContact = 0, lastInteraction = 0, signedInAt = 0;
+const cardDownloads = new Set();
+function clearDownloads() {
+    for (const url of cardDownloads) URL.revokeObjectURL(url);
+    cardDownloads.clear();
+}
 function lockShop() {
-    smsAdminPin = "";
+    if (shopSession) smsApiPost("logout").catch(() => {});
+    smsBackendReady = false;
+    clearTimeout(lockTimer);
+    clearDownloads();
+    shopSession = "";
     document.body.replaceChildren();
     location.reload();
 }
 function resetLock() {
     clearTimeout(lockTimer);
-    if (smsAdminPin) lockTimer = setTimeout(lockShop, 10 * 60 * 1000);
+    if (!shopSession) return;
+    const remaining = Math.min(lastInteraction + 600000, lastServerContact + 600000, signedInAt + 28800000) - Date.now();
+    if (remaining <= 0) return lockShop();
+    lockTimer = setTimeout(lockShop, remaining);
+
 }
-for (const event of ["pointerdown","keydown"]) document.addEventListener(event, resetLock);
+for (const event of ["pointerdown","keydown"]) document.addEventListener(event, () => { lastInteraction = Date.now(); resetLock(); });
+document.addEventListener("visibilitychange", () => { if (!document.hidden) resetLock(); });
 window.addEventListener("pageshow", event => { if (event.persisted) lockShop(); });
+window.addEventListener("pagehide", () => {
+    clearDownloads();
+    if (shopSession) smsApiPost("logout").catch(() => {});
+    shopSession = "";
+    smsBackendReady = false;
+});
 getElement("lock-shop").addEventListener("click", lockShop);
 
 function requestAdminPin() {
@@ -57,11 +79,10 @@ function requestAdminPin() {
         dialog.oncancel = event => event.preventDefault();
         getElement("unlock").onsubmit = event => {
             event.preventDefault();
-            smsAdminPin = input.value;
+            const adminPin = input.value;
             input.value = "";
             dialog.close();
-            resetLock();
-            resolve();
+            resolve(adminPin);
         };
         dialog.showModal();
         input.focus();
@@ -72,8 +93,9 @@ async function withAdminAuth(task) {
     try { return await task(); }
     catch (error) {
         if (/Unauthorized admin request|Admin PIN is not configured/i.test(error.message)) {
-            window.alert("Access denied. Check your shop PIN.");
+            const message = shopSession ? "Session expired. Sign in again." : "Access denied. Check your shop PIN.";
             lockShop();
+            window.alert(message);
         }
         throw error;
     }
@@ -84,6 +106,77 @@ async function withAdminAuth(task) {
 /* =====================================================
    2. GLOBAL VARIABLES
 ===================================================== */
+
+// Dashboard views are rebuilt once per accepted server snapshot.
+// Keep the original row order for equal times, including the fifth-place tie.
+function newestFirst(rows) {
+    const keyed = rows.map(row => ({ row, time: new Date(row.createdAt).getTime() }));
+    return keyed.sort((a, b) => b.time - a.time).map(entry => entry.row);
+}
+
+function recentFive(rows) {
+    const best = [];
+    for (const row of rows) {
+        const time = new Date(row.createdAt).getTime();
+        // Preserve the previous sort behavior for malformed legacy dates.
+        if (Number.isNaN(time)) return newestFirst(rows).slice(0, 5);
+        let i = best.length;
+        while (i && best[i - 1].time < time) i--;
+        if (i < 5) {
+            best.splice(i, 0, { row, time });
+            if (best.length > 5) best.pop();
+        }
+    }
+    return best.map(entry => entry.row);
+}
+
+function rewardIndex(requests) {
+    const latest = new Map();
+    const times = new Map();
+    const invalid = new Set();
+    let pending = 0;
+    for (const request of requests) {
+        if (request.status === "pending") pending++;
+        const token = request.customerToken;
+        const time = new Date(request.createdAt).getTime();
+        if (Number.isNaN(time)) invalid.add(token);
+        if (!times.has(token) || time > times.get(token)) {
+            times.set(token, time);
+            latest.set(token, request);
+        }
+    }
+    if (invalid.size) {
+        const groups = new Map();
+        for (const request of requests) {
+            const token = request.customerToken;
+            if (!invalid.has(token)) continue;
+            if (!groups.has(token)) groups.set(token, []);
+            groups.get(token).push(request);
+        }
+        for (const [token, group] of groups) latest.set(token, newestFirst(group)[0]);
+    }
+    return { latest, pending };
+}
+
+function dashboardViews(members, sales, history, requests) {
+    let active = 0, stamps = 0, redeemed = 0;
+    for (const member of members) {
+        if (member.status === "active") active++;
+        stamps += Number(member.stamps) || 0;
+    }
+    for (const event of history) {
+        if (event.type === "Reward Redeemed" || event.type === "approveRedemption") redeemed++;
+    }
+    return {
+        active, stamps, redeemed,
+        recent: recentFive(members),
+        sales: newestFirst(sales),
+        history: newestFirst(history),
+        rewards: rewardIndex(requests)
+    };
+}
+
+let views = dashboardViews([], [], [], []);
 
 let customers = [];
 let transactions = [];
@@ -101,7 +194,18 @@ let currentCard = null;
 ===================================================== */
 
 async function loadData() {
-    if (!smsAdminPin) await requestAdminPin();
+    if (!shopSession) {
+        const credentials = { adminPin: await requestAdminPin() };
+        try { credentials.browserId = localStorage.getItem("sms_login_browser"); } catch {}
+        const login = smsApiPost("login", credentials);
+        credentials.adminPin = "";
+        const result = await withAdminAuth(() => login);
+        if (typeof result.session !== "string" || result.session.length !== 72) throw new Error("Check the shop backend version.");
+        try { localStorage.setItem("sms_login_browser", result.browserId); } catch {}
+        shopSession = result.session;
+        lastInteraction = signedInAt = Date.now();
+        resetLock();
+    }
     await refreshAdminData();
 }
 
@@ -112,19 +216,22 @@ async function refreshAdminData() {
     if (sequence !== refreshSequence) throw new Error("Refresh in progress. Check the dashboard.");
     customers = data.customers || [];
     const issues = data.issues || [];
+    const balances = issues.length ? new Map(customers.map(c => [c.membershipId, c.stamps])) : null;
     const warning = getElement("ledger-warning");
     warning.hidden = !issues.length;
     setText("ledger-title", "Review stamp balances (" + issues.length + ")");
     getElement("ledger-list").replaceChildren(...issues.map(id => {
         const li = document.createElement("li");
-        li.textContent = id + " · recorded balance " + customers.find(c => c.membershipId === id)?.stamps;
+        li.textContent = id + " · recorded balance " + balances.get(id);
         return li;
     }));
     transactions = data.transactions || [];
     purchases = data.purchases || [];
     redemptionRequests = data.redemptionRequests || [];
+    views = dashboardViews(customers, purchases, transactions, redemptionRequests);
     settings = { ...DEFAULT_SETTINGS, ...(data.settings || {}) };
     smsBackendReady = true;
+    resetLock();
     return data;
 }
 
@@ -181,14 +288,13 @@ function formatCurrency(amount) {
 }
 
 
+const dashboardDate = new Intl.DateTimeFormat("en-IN", {
+    day: "2-digit", month: "short", year: "numeric"
+});
+
 function formatDate(date) {
-
-    return new Date(date).toLocaleDateString("en-IN", {
-        day: "2-digit",
-        month: "short",
-        year: "numeric"
-    });
-
+    const parsed = new Date(date);
+    return Number.isNaN(parsed.getTime()) ? "Invalid Date" : dashboardDate.format(parsed);
 }
 
 
@@ -637,12 +743,14 @@ function initializeQRDownload() {
         const card = currentCard;
         if (!card) return showToast("Open the current card first.", "error");
         renderMembershipCard(card).toBlob(blob => {
+            if (!shopSession || currentCard !== card) return;
             if (!blob) return showToast("Unable to save the card.", "error");
             const link = document.createElement("a");
             link.href = URL.createObjectURL(blob);
+            cardDownloads.add(link.href);
             link.download = String(card.id).replace(/[^a-z0-9_-]/gi, "_") + "-Card.png";
             link.click();
-            setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+            setTimeout(() => { URL.revokeObjectURL(link.href); cardDownloads.delete(link.href); }, 5000);
         }, "image/png");
     });
 }
@@ -805,27 +913,13 @@ function initializeCustomerActions() {
 
 function updateDashboard() {
 
-    const activeCustomers = customers.filter(
-        customer => customer.status === "active"
-    );
-
-    const totalStamps = customers.reduce(
-        (total, customer) => total + (Number(customer.stamps) || 0),
-        0
-    );
-
-    const totalRewards = transactions.filter(
-        transaction => ["Reward Redeemed","approveRedemption"].includes(transaction.type)
-    ).length;
-
-
-    setText("total-customers", activeCustomers.length);
+    setText("total-customers", views.active);
 
     setText("total-purchases", purchases.length);
 
-    setText("total-stamps", totalStamps);
+    setText("total-stamps", views.stamps);
 
-    setText("total-rewards", totalRewards);
+    setText("total-rewards", views.redeemed);
 
 
     setText(
@@ -850,9 +944,7 @@ function renderRecentCustomers() {
 
     if (!table) return;
 
-    const recentCustomers = [...customers]
-        .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
-        .slice(0, 5);
+    const recentCustomers = views.recent;
 
 
     if (recentCustomers.length === 0) {
@@ -1022,8 +1114,7 @@ function renderPurchases() {
 
     if (!table) return;
 
-    const recentPurchases = [...purchases]
-        .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+    const recentPurchases = views.sales;
 
 
     if (recentPurchases.length === 0) {
@@ -1259,13 +1350,7 @@ function renderRewards() {
         !customer.rewardRedeemed
     );
 
-    const redeemedCount = transactions.filter(
-        transaction => ["Reward Redeemed","approveRedemption"].includes(transaction.type)
-    ).length;
-
-    const pendingRequests = redemptionRequests.filter(
-        request => request.status === "pending"
-    );
+    const redeemedCount = views.redeemed;
 
     setText("unlocked-rewards", unlockedCustomers.length);
     setText("redeemed-rewards", redeemedCount);
@@ -1287,9 +1372,7 @@ function renderRewards() {
 
         const blocked = customer.status !== "active";
 
-        const request = redemptionRequests
-            .filter(item => item.customerToken === customer.token)
-            .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))[0];
+        const request = views.rewards.latest.get(customer.token);
 
         let status = blocked
             ? "Blocked"
@@ -1344,7 +1427,7 @@ function renderRewards() {
     // Keep the pending count available for future dashboard use.
     const pendingCountElement = getElement("pending-redemptions");
     if (pendingCountElement) {
-        pendingCountElement.textContent = pendingRequests.length;
+        pendingCountElement.textContent = views.rewards.pending;
     }
 }
 
@@ -1376,7 +1459,7 @@ function initializeRewardActions() {
             : `Reject the redemption request from ${customer.name}?`);
         if (!confirmed) return;
         try {
-            await withAdminAuth(() => smsApiPost(action === "approve-redemption" ? "approveRedemption" : "rejectRedemption", { requestId: request.id }));
+            await withAdminAuth(() => smsApiPost(action === "approve-redemption" ? "approveRedemption" : "rejectRedemption", action === "approve-redemption" ? { requestId: request.id, identityChecked: true } : { requestId: request.id }));
             await refreshAdminData();
             updateDashboard(); renderRewards(); renderCustomers(); renderTransactions();
             showToast(action === "approve-redemption" ? "Redemption approved successfully!" : "Redemption request rejected.", action === "approve-redemption" ? "success" : "error");
@@ -1395,8 +1478,7 @@ function renderTransactions() {
 
     if (!table) return;
 
-    const sortedTransactions = [...transactions]
-        .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+    const sortedTransactions = views.history;
 
 
     if (sortedTransactions.length === 0) {
@@ -1609,6 +1691,7 @@ async function initializeApp() {
     } catch (error) {
 
         showToast(error.message || "Could not connect to SMS backend.", "error");
+        if (!shopSession) setTimeout(lockShop, 3500);
         return;
     }
 
