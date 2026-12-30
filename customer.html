@@ -3,7 +3,9 @@
 <html lang="en">
 
 <head>
+    <meta name="referrer" content="no-referrer">
     <meta charset="UTF-8">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdnjs.cloudflare.com; font-src https://fonts.gstatic.com https://cdnjs.cloudflare.com; img-src 'self' data: blob:; media-src 'self' blob:; connect-src https://script.google.com https://script.googleusercontent.com">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
 
     <title>My Loyalty Card | SMS</title>
@@ -21,7 +23,7 @@
         rel="stylesheet"
     >
 
-    <link rel="stylesheet" href="style.css">
+    <link rel="stylesheet" href="style.css?v=4">
 </head>
 
 <body class="customer-page">
@@ -247,7 +249,8 @@
 
 
     <!-- CUSTOMER JAVASCRIPT -->
-    <script src="customer.js"></script>
+    <script src="card.js?v=4"></script>
+    <script src="customer.js?v=4"></script>
 
 </body>
 

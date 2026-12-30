@@ -3,10 +3,12 @@
 <html lang="en">
 
 <head>
+    <meta name="referrer" content="no-referrer">
     <meta charset="UTF-8">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'; script-src 'self' https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdnjs.cloudflare.com; font-src https://fonts.gstatic.com https://cdnjs.cloudflare.com; img-src 'self' data: blob:; media-src 'self' blob:; connect-src https://script.google.com https://script.googleusercontent.com">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
 
-    <title>SMS | Smart Membership System</title>
+    <title>SMS STAGING | Dummy data only</title>
 
     <meta
         name="description"
@@ -25,14 +27,23 @@
     <!-- Icons -->
     <link
         rel="stylesheet"
-        href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css"
+        href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css" crossorigin="anonymous" integrity="sha384-PPIZEGYM1v8zp5Py7UjFb79S58UeqCL9pYVnVPURKEqvioPROaVAJKKLzvH2rDnI"
     >
 
     <!-- Main Stylesheet -->
-    <link rel="stylesheet" href="style.css">
+    <link rel="stylesheet" href="style.css?v=4">
 </head>
 
 <body>
+    <dialog id="admin-login" class="panel">
+        <form id="unlock" autocomplete="off" class="form-group">
+            <label for="admin-secret">Staging PIN · Dummy data only</label>
+            <input type="password" id="admin-secret" autocomplete="off" maxlength="128" required>
+            <button class="primary-btn" type="submit">Unlock dashboard</button>
+            <p id="stage-check" role="status" style="font-size:13px;margin-top:12px">Checking staging connection…</p>
+            <p style="font-size:14px;margin-top:10px">Customers can scan their signed QR with a phone camera. Only shop staff need a PIN.</p>
+        </form>
+    </dialog>
 
     <div class="app">
 
@@ -154,7 +165,7 @@
                 </div>
 
                 <div class="sidebar-footer">
-                    <p>Version 1.0.0</p>
+                    <p>Version 4.0.0</p>
                 </div>
 
             </div>
@@ -183,7 +194,7 @@
                     </button>
 
                     <div class="breadcrumb">
-                        <span>Workspace</span>
+                        <span>Staging</span>
                         <i class="fa-solid fa-chevron-right"></i>
                         <strong id="breadcrumb-page">Dashboard</strong>
                     </div>
@@ -193,10 +204,7 @@
 
                 <div class="topbar-right">
 
-                    <div class="live-status">
-                        <span class="status-dot"></span>
-                        System Active
-                    </div>
+                    <button type="button" class="secondary-btn small-btn" id="lock-shop">Lock</button>
 
                     <div class="admin-profile">
 
@@ -214,6 +222,11 @@
                 </div>
 
             </header>
+            <details id="ledger-warning" hidden>
+                <summary id="ledger-title"></summary>
+                <p>Purchases and redemptions are paused for these cards. Compare Transactions and StampLedger with receipts and backups before making corrections.</p>
+                <ul id="ledger-list"></ul>
+            </details>
 
 
             <!-- =====================================
@@ -592,6 +605,10 @@
 
 
                             <div class="form-group">
+                                <label for="purchase-receipt">Unique receipt number</label>
+                                <input id="purchase-receipt" required maxlength="64" placeholder="e.g. 2026-12-30/001">
+                                </div>
+                                <div class="form-group">
 
                                 <label for="purchase-product">
                                     Product / Service
@@ -617,7 +634,7 @@
                                     type="number"
                                     id="purchase-amount"
                                     placeholder="Enter amount"
-                                    min="0"
+                                    min="0" step="0.01"
                                     required
                                 >
 
@@ -690,6 +707,7 @@
                             <thead>
                                 <tr>
                                     <th>Customer</th>
+                                    <th>Receipt</th>
                                     <th>Product</th>
                                     <th>Amount</th>
                                     <th>Date</th>
@@ -700,7 +718,7 @@
                             <tbody id="purchases-table">
 
                                 <tr>
-                                    <td colspan="5">
+                                    <td colspan="6">
                                         No purchases recorded yet.
                                     </td>
                                 </tr>
@@ -786,6 +804,7 @@
                             <h3>Reward Management</h3>
                             <p>View customer reward eligibility.</p>
                         </div>
+                        <button class="secondary-btn small-btn" type="button" id="refresh-rewards">Refresh requests</button>
                     </div>
 
                     <div class="table-wrap">
@@ -945,7 +964,7 @@
                             <input
                                 type="number"
                                 id="setting-minimum-purchase"
-                                min="0"
+                                min="0" step="0.01"
                                 placeholder="Example: 100"
                                 required
                             >
@@ -1235,15 +1254,20 @@
     ====================================== -->
 
     <!-- QR Code Generator -->
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js" crossorigin="anonymous" integrity="sha384-3zSEDfvllQohrq0PHL1fOXJuC/jSOO34H46t6UQfobFOmxE5BpjjaIJY5F2/bMnU"></script>
 
     <!-- QR Code Scanner -->
-    <script src="https://unpkg.com/html5-qrcode"></script>
+    <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js" crossorigin="anonymous" integrity="sha384-c9d8RFSL+u3exBOJ4Yp3HUJXS4znl9f+z66d1y54ig+ea249SpqR+w1wyvXz/lk+"></script>
 
 
     <!-- Main JavaScript -->
-    <script src="script.js"></script>
+    <script src="card.js?v=4"></script>
+    <script src="script.js?v=4"></script>
+    <script src="connection.js"></script>
 
 </body>
 
 </html>
+
+
+

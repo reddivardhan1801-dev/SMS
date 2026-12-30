@@ -2201,3 +2201,12 @@ form {
         min-width: 145px;
     }
 }
+
+/* Owner access and balance review */
+#admin-login { margin: auto; width: min(360px, 90vw); color: var(--text-primary); }
+#admin-login::backdrop { background: rgba(21,34,56,.48); backdrop-filter: blur(5px); }
+#admin-login button { margin-top: 12px; }
+#ledger-warning { margin-top: 16px; padding: 14px; border-radius: var(--radius-md); background: var(--warning-light); color: var(--text-primary); font-size: 14px; overflow-wrap: anywhere; }
+#ledger-warning summary { cursor: pointer; font-weight: 700; }
+#ledger-warning p, #ledger-warning ul { margin: 8px 0 0 16px; }
+.customer-container, .panel { overflow-wrap: anywhere; min-width: 0; }

@@ -11,12 +11,13 @@ const DEFAULT_REWARD = {
     requiredStamps: 5
 };
 
-const SMS_API_URL = "https://script.google.com/macros/s/AKfycbzDuEEL4A3z61OMktFnnOQG59-OY8jaP7TPMaOEG0-dhf13d9dnkWmjvFIP-SCJyudT/exec";
+
 
 /* 2. GET CUSTOMER TOKEN */
 
-const urlParams = new URLSearchParams(window.location.search);
-const customerToken = urlParams.get("token");
+const customerToken = smsCardFromUrl(location.href,location.href);
+window.addEventListener("hashchange",()=>location.reload());
+window.addEventListener("pageshow",event=>{if(event.persisted)location.reload();});
 
 /* 3. DOM ELEMENTS */
 
@@ -43,36 +44,10 @@ let isSubmittingRedemption = false;
 
 /* 4. BACKEND HELPERS */
 
-async function smsApiGet(action, params = {}) {
-    const url = new URL(SMS_API_URL);
-    url.searchParams.set("action", action);
-
-    Object.entries(params).forEach(([key, value]) => {
-        url.searchParams.set(key, String(value));
-    });
-
-    const response = await fetch(url.toString(), {
-        method: "GET",
-        redirect: "follow",
-        cache: "no-store"
-    });
-
-    if (!response.ok) {
-        throw new Error(`Server request failed (${response.status}).`);
-    }
-
-    const data = await response.json();
-
-    if (!data.ok) {
-        throw new Error(data.error || "Unable to load membership details.");
-    }
-
-    return data;
-}
-
 async function smsApiPost(action, payload = {}) {
+    if (!/^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(SMS_API_URL) || location.protocol !== "https:") throw new Error("Configure the secure shop endpoint first.");
     const response = await fetch(SMS_API_URL, {
-        method: "POST",
+        method: "POST", cache: "no-store", credentials: "omit", referrerPolicy: "no-referrer",
         redirect: "follow",
         headers: {
             "Content-Type": "text/plain;charset=utf-8"
@@ -114,7 +89,7 @@ function showError(message) {
     container.innerHTML = `
         <section class="customer-error">
             <div class="error-icon">!</div>
-            <h2>Membership Card Not Found</h2>
+            <h2>Membership unavailable</h2>
             <p>${escapeHTML(message)}</p>
             <p>Please contact the shopkeeper for assistance.</p>
         </section>
@@ -125,11 +100,11 @@ function showError(message) {
 
 async function loadCustomerData() {
     if (!customerToken) {
-        throw new Error("No membership token was found in this QR code.");
+        throw new Error("Invalid or outdated link. Scan your current shop QR code.");
     }
 
-    const data = await smsApiGet("getCustomer", {
-        token: customerToken
+    const data = await smsApiPost("getCustomer", {
+        card: customerToken
     });
 
     currentCustomer = data.customer;
@@ -207,7 +182,7 @@ function generateStamps(customer, settings) {
     }
 
     if (elements.stampCount) {
-        elements.stampCount.textContent = `${collectedStamps}/${totalStamps}`;
+        elements.stampCount.textContent = `${customer.stamps}/${totalStamps}`;
     }
 
     return collectedStamps;
@@ -254,12 +229,12 @@ async function requestRewardRedemption() {
 
     try {
         await smsApiPost("requestRedemption", {
-            token: customerToken
+            card: customerToken
         });
 
         await refreshCustomerPage();
     } catch (error) {
-        alert(error.message || "Unable to submit your redemption request.");
+        alert("Request unavailable. Refresh your card or ask the shopkeeper.");
         if (button) {
             button.disabled = false;
             button.textContent = "Redeem at Shop";
@@ -376,7 +351,7 @@ async function refreshCustomerPage() {
 
         renderRedemptionInformation(customer, settings, latestRequest);
     } catch (error) {
-        showError(error.message || "Unable to load your membership. Please try again.");
+        showError("Please reload your current card or try again later.");
     } finally {
         isLoading = false;
     }

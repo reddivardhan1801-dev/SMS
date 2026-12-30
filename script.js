@@ -9,14 +9,6 @@
    1. CONFIGURATION
 ===================================================== */
 
-const STORAGE_KEYS = {
-    customers: "sms_customers",
-    settings: "sms_settings",
-    transactions: "sms_transactions",
-    purchases: "sms_purchases",
-    redemptionRequests: "sms_redemption_requests"
-};
-
 const DEFAULT_SETTINGS = {
     shopName: "My Shop",
     minimumPurchase: 100,
@@ -25,25 +17,16 @@ const DEFAULT_SETTINGS = {
     rewardDescription: "Collect 5 stamps and get a free screen guard!"
 };
 
-const SMS_API_URL = "https://script.google.com/macros/s/AKfycbzDuEEL4A3z61OMktFnnOQG59-OY8jaP7TPMaOEG0-dhf13d9dnkWmjvFIP-SCJyudT/exec";
+
 const SMS_ADMIN_PIN_KEY = "sms_admin_pin_session";
-let smsAdminPin = sessionStorage.getItem(SMS_ADMIN_PIN_KEY) || "";
+try { sessionStorage.removeItem(SMS_ADMIN_PIN_KEY); localStorage.removeItem(SMS_ADMIN_PIN_KEY); } catch {}
+let smsAdminPin = "";
 let smsBackendReady = false;
 
-async function smsApiGet(action, params = {}) {
-    const url = new URL(SMS_API_URL);
-    url.searchParams.set("action", action);
-    Object.entries(params).forEach(([key, value]) => url.searchParams.set(key, value));
-    const response = await fetch(url.toString());
-    if (!response.ok) throw new Error(`Backend request failed (${response.status}).`);
-    const data = await response.json();
-    if (!data.ok) throw new Error(data.error || "Backend request failed.");
-    return data;
-}
-
 async function smsApiPost(action, payload = {}) {
+    if (!/^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(SMS_API_URL) || location.protocol !== "https:") throw new Error("Configure the secure shop endpoint first.");
     const response = await fetch(SMS_API_URL, {
-        method: "POST",
+        method: "POST", cache: "no-store", credentials: "omit", referrerPolicy: "no-referrer",
         headers: { "Content-Type": "text/plain;charset=utf-8" },
         body: JSON.stringify({ action, adminPin: smsAdminPin, ...payload })
     });
@@ -53,21 +36,44 @@ async function smsApiPost(action, payload = {}) {
     return data;
 }
 
+let lockTimer;
+function lockShop() {
+    smsAdminPin = "";
+    document.body.replaceChildren();
+    location.reload();
+}
+function resetLock() {
+    clearTimeout(lockTimer);
+    if (smsAdminPin) lockTimer = setTimeout(lockShop, 10 * 60 * 1000);
+}
+for (const event of ["pointerdown","keydown"]) document.addEventListener(event, resetLock);
+window.addEventListener("pageshow", event => { if (event.persisted) lockShop(); });
+getElement("lock-shop").addEventListener("click", lockShop);
+
 function requestAdminPin() {
-    const entered = window.prompt("Enter your shop admin PIN:");
-    if (!entered) throw new Error("Admin PIN is required to access the dashboard.");
-    smsAdminPin = entered.trim();
-    sessionStorage.setItem(SMS_ADMIN_PIN_KEY, smsAdminPin);
+    return new Promise(resolve => {
+        const dialog = getElement("admin-login");
+        const input = getElement("admin-secret");
+        dialog.oncancel = event => event.preventDefault();
+        getElement("unlock").onsubmit = event => {
+            event.preventDefault();
+            smsAdminPin = input.value;
+            input.value = "";
+            dialog.close();
+            resetLock();
+            resolve();
+        };
+        dialog.showModal();
+        input.focus();
+    });
 }
 
-async function withAdminPinRetry(task) {
+async function withAdminAuth(task) {
     try { return await task(); }
     catch (error) {
         if (/Unauthorized admin request|Admin PIN is not configured/i.test(error.message)) {
-            sessionStorage.removeItem(SMS_ADMIN_PIN_KEY);
-            smsAdminPin = "";
-            requestAdminPin();
-            return await task();
+            window.alert("Access denied. Check your shop PIN.");
+            lockShop();
         }
         throw error;
     }
@@ -86,6 +92,7 @@ let redemptionRequests = [];
 let settings = {};
 
 let html5QrCode = null;
+let scannedCard = "";
 let currentQrCustomer = null;
 
 
@@ -94,13 +101,25 @@ let currentQrCustomer = null;
 ===================================================== */
 
 async function loadData() {
-    if (!smsAdminPin) requestAdminPin();
+    if (!smsAdminPin) await requestAdminPin();
     await refreshAdminData();
 }
 
+let refreshSequence = 0;
 async function refreshAdminData() {
-    const data = await withAdminPinRetry(() => smsApiGet("getAdminData", { adminPin: smsAdminPin }));
+    const sequence = ++refreshSequence;
+    const data = await withAdminAuth(() => smsApiPost("getAdminData"));
+    if (sequence !== refreshSequence) throw new Error("Refresh in progress. Check the dashboard.");
     customers = data.customers || [];
+    const issues = data.issues || [];
+    const warning = getElement("ledger-warning");
+    warning.hidden = !issues.length;
+    setText("ledger-title", "Review stamp balances (" + issues.length + ")");
+    getElement("ledger-list").replaceChildren(...issues.map(id => {
+        const li = document.createElement("li");
+        li.textContent = id + " · recorded balance " + customers.find(c => c.membershipId === id)?.stamps;
+        return li;
+    }));
     transactions = data.transactions || [];
     purchases = data.purchases || [];
     redemptionRequests = data.redemptionRequests || [];
@@ -110,12 +129,7 @@ async function refreshAdminData() {
 }
 
 // Google Sheets is the source of truth; legacy save helpers no longer write localStorage.
-function saveCustomers() {}
-function saveSettings() {}
-function saveTransactions() {}
-function savePurchases() {}
-function saveRedemptionRequests() {}
-function saveAllData() {}
+
 
 
 /* =====================================================
@@ -161,7 +175,7 @@ function formatCurrency(amount) {
     return new Intl.NumberFormat("en-IN", {
         style: "currency",
         currency: "INR",
-        maximumFractionDigits: 0
+        maximumFractionDigits: 2
     }).format(Number(amount) || 0);
 
 }
@@ -174,25 +188,6 @@ function formatDate(date) {
         month: "short",
         year: "numeric"
     });
-
-}
-
-
-function generateID(prefix) {
-
-    return prefix + Date.now().toString(36).toUpperCase() +
-        Math.random().toString(36).substring(2, 6).toUpperCase();
-
-}
-
-
-function generateToken() {
-
-    if (window.crypto && window.crypto.randomUUID) {
-        return window.crypto.randomUUID();
-    }
-
-    return generateID("TOKEN");
 
 }
 
@@ -485,7 +480,7 @@ function initializeCustomerForm() {
 
 
         try {
-            const result = await withAdminPinRetry(() => smsApiPost("registerCustomer", { name, phone }));
+            const result = await withAdminAuth(() => smsApiPost("registerCustomer", { name, phone }));
             await refreshAdminData();
             closeModal("customer-modal");
             showToast("Customer registered successfully!");
@@ -512,10 +507,7 @@ function getCustomerPageURL(customer) {
         window.location.href
     );
 
-    customerPage.searchParams.set(
-        "token",
-        customer.token
-    );
+    customerPage.hash = "card=" + customer.card;
 
     return customerPage.href;
 
@@ -538,6 +530,10 @@ function showCustomerQR(customer) {
 
 
     const customerURL = getCustomerPageURL(customer);
+    if (!smsCardFromUrl(customerURL,location.href)) {
+        showToast("Use HTTPS and the signed SMS backend before issuing cards.", "error");
+        return;
+    }
 
     if (typeof QRCode === "undefined") {
 
@@ -691,15 +687,18 @@ function renderCustomers(searchTerm = "") {
                         >
                             <i class="fa-solid fa-qrcode"></i>
                         </button>
+                        <button type="button" class="action-btn" data-action="rotate" data-id="${escapeHTML(customer.id)}" title="Replace lost QR" aria-label="Replace lost QR">
+                            <i class="fa-solid fa-rotate"></i>
+                        </button>
 
                         <button
                             type="button"
                             class="action-btn"
                             data-action="toggle-status"
                             data-id="${escapeHTML(customer.id)}"
-                            title="Block or activate customer"
+                            title="${customer.status === "active" ? "Block" : "Unblock"} customer" aria-label="${customer.status === "active" ? "Block" : "Unblock"} customer"
                         >
-                            <i class="fa-solid fa-ban"></i>
+                            <i class="fa-solid ${customer.status === "active" ? "fa-ban" : "fa-unlock"}"></i>
                         </button>
 
                     </div>
@@ -738,9 +737,20 @@ function initializeCustomerActions() {
             if (customer.status !== "active") { showToast("This membership card is blocked.", "error"); return; }
             showCustomerQR(customer);
         }
+        if (button.dataset.action === "rotate") {
+            if (!confirm("Replace this QR? The old QR will stop working and pending requests will be cancelled.")) return;
+            try {
+                await withAdminAuth(()=>smsApiPost("rotateCard",{customerId:customer.id,oldToken:customer.token}));
+                await refreshAdminData();
+                renderCustomers(); renderRewards(); renderTransactions(); updateDashboard();
+                const updated = customers.find(x=>x.id===customer.id);
+                if (updated.status === "active") showCustomerQR(updated);
+                else showToast("Old QR revoked. Unblock to issue the new card.");
+            } catch(err) { showToast(err.message,"error"); }
+        }
         if (button.dataset.action === "toggle-status") {
             try {
-                await withAdminPinRetry(() => smsApiPost("toggleCustomerStatus", { customerId: customer.id }));
+                await withAdminAuth(() => smsApiPost("toggleCustomerStatus", { customerId: customer.id, expectedStatus:customer.status }));
                 await refreshAdminData();
                 renderCustomers(); updateDashboard(); renderTransactions();
                 const updated = customers.find(item => item.id === customer.id);
@@ -767,7 +777,7 @@ function updateDashboard() {
     );
 
     const totalRewards = transactions.filter(
-        transaction => transaction.type === "Reward Redeemed"
+        transaction => ["Reward Redeemed","approveRedemption"].includes(transaction.type)
     ).length;
 
 
@@ -854,6 +864,7 @@ function renderRecentCustomers() {
 
 function initializePurchaseForm() {
 
+    getElement("purchase-customer").addEventListener("input", () => { scannedCard = ""; });
     const form = getElement("purchase-form");
 
     if (!form) return;
@@ -936,6 +947,7 @@ function initializePurchaseForm() {
 
         try {
             await recordPurchase(customer, product, amount);
+            scannedCard = "";
             form.reset();
         } catch (error) {
             showToast(error.message || "Unable to record purchase.", "error");
@@ -951,11 +963,11 @@ function initializePurchaseForm() {
 ===================================================== */
 
 async function recordPurchase(customer, product, amount) {
-    const result = await withAdminPinRetry(() => smsApiPost("recordPurchase", {
-        membershipId: customer.membershipId, product, amount
+    const result = await withAdminAuth(() => smsApiPost("recordPurchase", {
+        card: scannedCard || customer.card, membershipId: customer.membershipId, product, amount, receipt:getElement("purchase-receipt").value.trim()
     }));
     await refreshAdminData();
-    showToast(Number(result.customer.stamps) >= Number(settings.requiredStamps)
+    showToast(result.duplicate ? "Already recorded. No extra stamp awarded." : Number(result.customer.stamps) >= Number(settings.requiredStamps)
         ? `${result.customer.name} unlocked a reward!`
         : "Purchase recorded and stamp awarded!");
     updateDashboard(); renderCustomers(); renderPurchases(); renderRewards(); renderTransactions();
@@ -980,7 +992,7 @@ function renderPurchases() {
 
         table.innerHTML = `
             <tr>
-                <td colspan="5">No purchases recorded yet.</td>
+                <td colspan="6">No purchases recorded yet.</td>
             </tr>
         `;
 
@@ -996,6 +1008,7 @@ function renderPurchases() {
 
                 <td>${escapeHTML(purchase.customerName)}</td>
 
+                <td>${escapeHTML(String(purchase.id).startsWith("BILL-") ? purchase.id.slice(5) : "Legacy")}</td>
                 <td>${escapeHTML(purchase.product)}</td>
 
                 <td>${formatCurrency(purchase.amount)}</td>
@@ -1095,7 +1108,7 @@ async function startScanner() {
 
     } catch (error) {
 
-        console.error("Scanner error:", error);
+
 
         showToast(
             "Unable to access camera. Check camera permissions.",
@@ -1123,7 +1136,7 @@ async function stopScanner() {
 
         } catch (error) {
 
-            console.error("Scanner stop error:", error);
+
 
         }
 
@@ -1140,27 +1153,14 @@ async function onQRCodeScanned(decodedText) {
 
     await stopScanner();
 
-    let token;
-
-    try {
-
-        const scannedURL = new URL(decodedText);
-
-        token = scannedURL.searchParams.get("token");
-
-    } catch {
-
-        token = decodedText.trim();
-
+    scannedCard = "";
+    getElement("purchase-customer").value = "";
+    const card = smsCardFromUrl(decodedText,window.location.href);
+    if (card) {
+        try { await refreshAdminData(); }
+        catch { showToast("Cannot verify this card right now.", "error"); return; }
     }
-
-
-    const customer = customers.find(
-        item => item.token === token ||
-            item.membershipId === token
-    );
-
-
+    const customer = card && customers.find(item => item.card === card);
     if (!customer) {
 
         showToast("Invalid or unrecognized QR code.", "error");
@@ -1179,6 +1179,7 @@ async function onQRCodeScanned(decodedText) {
     }
 
 
+    scannedCard = card;
     getElement("purchase-customer").value =
         customer.membershipId;
 
@@ -1221,7 +1222,7 @@ function renderRewards() {
     );
 
     const redeemedCount = transactions.filter(
-        transaction => transaction.type === "Reward Redeemed"
+        transaction => ["Reward Redeemed","approveRedemption"].includes(transaction.type)
     ).length;
 
     const pendingRequests = redemptionRequests.filter(
@@ -1311,6 +1312,16 @@ function renderRewards() {
 
 
 function initializeRewardActions() {
+    getElement("refresh-rewards").addEventListener("click", async event => {
+        const button = event.currentTarget;
+        button.disabled = true;
+        try {
+            await refreshAdminData();
+            renderRewards();
+            updateDashboard();
+        } catch (error) { showToast(error.message, "error"); }
+        finally { button.disabled = false; }
+    });
     const table = getElement("rewards-table");
     if (!table) return;
     table.addEventListener("click", async event => {
@@ -1323,11 +1334,11 @@ function initializeRewardActions() {
         if (!customer || customer.status !== "active") { showToast("The customer membership could not be verified.", "error"); return; }
         if (action !== "approve-redemption" && action !== "reject-redemption") return;
         const confirmed = window.confirm(action === "approve-redemption"
-            ? `Confirm that ${request.rewardName || settings.rewardName} has been given to ${customer.name}?`
+            ? `Verify ${customer.name} in person. Approve ${request.rewardName || settings.rewardName}? Hand over only after a new approval succeeds.`
             : `Reject the redemption request from ${customer.name}?`);
         if (!confirmed) return;
         try {
-            await withAdminPinRetry(() => smsApiPost(action === "approve-redemption" ? "approveRedemption" : "rejectRedemption", { requestId: request.id }));
+            await withAdminAuth(() => smsApiPost(action === "approve-redemption" ? "approveRedemption" : "rejectRedemption", { requestId: request.id }));
             await refreshAdminData();
             updateDashboard(); renderRewards(); renderCustomers(); renderTransactions();
             showToast(action === "approve-redemption" ? "Redemption approved successfully!" : "Redemption request rejected.", action === "approve-redemption" ? "success" : "error");
@@ -1339,38 +1350,6 @@ function initializeRewardActions() {
 /* =====================================================
    17. TRANSACTION MANAGEMENT
 ===================================================== */
-
-function addTransaction(customerId, type, details) {
-
-    const customer = customers.find(
-        item => item.id === customerId
-    );
-
-    const transaction = {
-
-        id: generateID("TXN"),
-
-        customerId: customerId,
-
-        customerName: customer
-            ? customer.name
-            : "Unknown Customer",
-
-        type: type,
-
-        details: details,
-
-        createdAt: new Date().toISOString()
-
-    };
-
-
-    transactions.push(transaction);
-
-    saveTransactions();
-
-}
-
 
 function renderTransactions() {
 
@@ -1534,7 +1513,7 @@ function initializeSettingsForm() {
 
 
         try {
-            await withAdminPinRetry(() => smsApiPost("saveSettings", { settings }));
+            await withAdminAuth(() => smsApiPost("saveSettings", { settings: nextSettings }));
             await refreshAdminData();
         } catch (error) {
             showToast(error.message || "Unable to save settings.", "error");
@@ -1590,7 +1569,7 @@ async function initializeApp() {
     try {
         await loadData();
     } catch (error) {
-        console.error("SMS backend connection failed:", error);
+
         showToast(error.message || "Could not connect to SMS backend.", "error");
         return;
     }
@@ -1631,7 +1610,7 @@ async function initializeApp() {
 
     updatePurchaseRules();
 
-    console.log("SMS Admin Dashboard initialized successfully.");
+
 
 }
 
@@ -1645,7 +1624,7 @@ window.addEventListener("focus", async () => {
     try {
         await refreshAdminData();
         updateDashboard(); renderCustomers(); renderPurchases(); renderRewards(); renderTransactions();
-    } catch (error) { console.warn("Background refresh failed:", error); }
+    } catch { showToast("Refresh failed. Reload before continuing.", "error"); }
 });
 
 
